@@ -5,7 +5,7 @@
     "/api/settings/form-options": "/static-api/form-options.json",
     "/api/settings/whatsapp": "/static-api/whatsapp.json",
     "/api/chatbot/settings": "/static-api/chatbot-settings.json",
-    "/api/settings/music-stream": "/static-api/theme-music.mp3"
+    "/api/settings/music-stream": "/static-api/theme-music.bin"
   };
   var FORMSPREE_URL = "";
   var origFetch = window.fetch ? window.fetch.bind(window) : null;
@@ -73,8 +73,15 @@
       return jsonResponse({ isVpn: false, blocked: false, allowed: true }, 200);
     }
 
-    if (pathname.indexOf("/api/track") === 0) {
+    if (pathname.indexOf("/api/track") === 0 || pathname.indexOf("/cdn-cgi/") === 0) {
       return jsonResponse({ ok: true }, 200);
+    }
+
+    if (
+      (pathname.indexOf("/admin") === 0 || pathname.indexOf("/auth") === 0 || pathname.indexOf("/my-portal") === 0) &&
+      urlStr.indexOf("_rsc=") !== -1
+    ) {
+      return new Response("", { status: 200, headers: { "Content-Type": "text/plain" } });
     }
 
     if (pathname.indexOf("/api/") === 0) {

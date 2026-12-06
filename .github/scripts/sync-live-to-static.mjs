@@ -230,7 +230,7 @@ function buildStaticCompatScript({ formspreeUrl, hasMusic }) {
     "/api/blog/data": "/static-api/blog-data.json",
     "/api/settings/form-options": "/static-api/form-options.json",
     "/api/settings/whatsapp": "/static-api/whatsapp.json",
-    "/api/chatbot/settings": "/static-api/chatbot-settings.json"${hasMusic ? ',\n    "/api/settings/music-stream": "/static-api/theme-music.mp3"' : ""}
+    "/api/chatbot/settings": "/static-api/chatbot-settings.json"${hasMusic ? ',\n    "/api/settings/music-stream": "/static-api/theme-music.bin"' : ""}
   };
   var FORMSPREE_URL = ${JSON.stringify(formspreeUrl || "")};
   var origFetch = window.fetch ? window.fetch.bind(window) : null;
@@ -298,8 +298,15 @@ function buildStaticCompatScript({ formspreeUrl, hasMusic }) {
       return jsonResponse({ isVpn: false, blocked: false, allowed: true }, 200);
     }
 
-    if (pathname.indexOf("/api/track") === 0) {
+    if (pathname.indexOf("/api/track") === 0 || pathname.indexOf("/cdn-cgi/") === 0) {
       return jsonResponse({ ok: true }, 200);
+    }
+
+    if (
+      (pathname.indexOf("/admin") === 0 || pathname.indexOf("/auth") === 0 || pathname.indexOf("/my-portal") === 0) &&
+      urlStr.indexOf("_rsc=") !== -1
+    ) {
+      return new Response("", { status: 200, headers: { "Content-Type": "text/plain" } });
     }
 
     if (pathname.indexOf("/api/") === 0) {
@@ -313,7 +320,15 @@ function buildStaticCompatScript({ formspreeUrl, hasMusic }) {
 }
 
 function rewriteHtmlForStatic(html, { sourceOrigin, targetOrigin, ogMap }) {
-  let out = html;
+  // CRITICAL: React Server Components (__next_f) use exact UTF-8 hex byte lengths (e.g. `f:T1f2d,...`).
+  // Never alter string lengths inside `<script>self.__next_f.push(...)</script>` or `createFromReadableStream`
+  // will throw `Error: Connection closed.` during hydration.
+  const nextFBlocks = [];
+  let out = html.replace(/<script\b[^>]*>self\.__next_f\.push\([\s\S]*?<\/script>/gi, (match) => {
+    const token = `__NEXT_F_PLACEHOLDER_${nextFBlocks.length}__`;
+    nextFBlocks.push(match);
+    return token;
+  });
 
   // Replace /api/og?... references longest-first with boundary check so prefixes never corrupt longer URLs
   const sortedOg = [...ogMap.entries()].sort((a, b) => b[0].length - a[0].length);
@@ -327,7 +342,10 @@ function rewriteHtmlForStatic(html, { sourceOrigin, targetOrigin, ogMap }) {
     }
   }
 
-  // Rewrite canonical/meta origin URLs from sourceOrigin (both www and apex) to targetOrigin
+  // Strip Cloudflare proxy-injected scripts (email-decode / RUM beacon) that break off-Cloudflare
+  out = out.replace(/<script\b[^>]*src=["'][^"']*(?:email-decode\.min\.js|beacon\.min\.js)[^"']*["'][^>]*>\s*<\/script>/gi, "");
+
+  // Rewrite canonical/meta/JSON-LD origin URLs outside __next_f from sourceOrigin to targetOrigin
   const srcHost = new URL(sourceOrigin).hostname.replace(/^www\./, "");
   const originPattern = new RegExp(`https?://(?:www\\.)?${srcHost.replace(/\./g, "\\.")}`, "gi");
   out = out.replace(originPattern, targetOrigin);
@@ -336,6 +354,9 @@ function rewriteHtmlForStatic(html, { sourceOrigin, targetOrigin, ogMap }) {
   if (!out.includes("/static-compat.js")) {
     out = out.replace(/<head([^>]*)>/i, `<head$1><script src="/static-compat.js"></script>`);
   }
+
+  // Restore untouched __next_f blocks
+  out = out.replace(/__NEXT_F_PLACEHOLDER_(\d+)__/g, (_, i) => nextFBlocks[Number(i)]);
 
   return out;
 }
@@ -462,12 +483,12 @@ async function main() {
     }
   }
 
-  // Snapshot background music if enabled/available
+  // Snapshot background music if enabled/available (.bin avoids download-manager extensions hijacking .mp3)
   let hasMusic = false;
   try {
     const musicRes = await fetchWithRetry(`${opts.source}/api/settings/music-stream`, { method: "POST", timeoutMs: 30000 });
     if (musicRes.status === 200 && musicRes.body.length > 1000) {
-      await writeSafeFile(path.join(staticApiDir, "theme-music.mp3"), musicRes.body);
+      await writeSafeFile(path.join(staticApiDir, "theme-music.bin"), musicRes.body);
       hasMusic = true;
       console.log(`   Saved background music (${(musicRes.body.length / 1024 / 1024).toFixed(2)} MB).`);
     }
